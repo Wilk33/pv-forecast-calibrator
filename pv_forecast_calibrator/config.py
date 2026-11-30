@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 from datetime import time
 import math
 from typing import Any
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 
 from .calibration import CalibrationConfig
+from .snow import SnowConfig
 
 
 class ConfigurationError(ValueError):
@@ -71,6 +72,8 @@ class AppConfig:
 	mqtt_discovery_prefix: str
 	device_name: str
 	log_level: str
+	sun_entity: str='sun.sun'
+	snow: SnowConfig=field(default_factory=SnowConfig)
 
 	@classmethod
 	def from_options(cls,options: dict[str,Any]) -> "AppConfig":
@@ -86,33 +89,23 @@ class AppConfig:
 		if settlement_time <= snapshot_deadline:
 			raise ConfigurationError("settlement_time must be after snapshot_deadline")
 		over_penalty=_float(options,"overprediction_penalty",2.0)
-		max_downward_correction=_float(options,"max_downward_correction_kwh",1.0)
-		max_upward_correction=_float(options,"max_upward_correction_kwh",1.0)
 		decay=_float(options,"decay",0.93)
-		training=_int(options,"minimum_training_days",5)
-		validation=_int(options,"minimum_validation_days",3)
-		validation_window=_int(options,"validation_window_days",30)
 		history_limit=_int(options,"history_limit_days",370)
 		poll_interval=_int(options,"poll_interval_seconds",60)
 		if over_penalty < 1:
 			raise ConfigurationError("overprediction_penalty must be at least 1")
-		if max_downward_correction < 0:
-			raise ConfigurationError("max_downward_correction_kwh must not be negative")
-		if max_upward_correction < 0:
-			raise ConfigurationError("max_upward_correction_kwh must not be negative")
 		if not 0 < decay <= 1:
 			raise ConfigurationError("decay must be greater than 0 and at most 1")
-		if training < 1:
-			raise ConfigurationError("minimum_training_days must be positive")
-		if validation < 1:
-			raise ConfigurationError("minimum_validation_days must be positive")
-		if validation_window < validation:
-			raise ConfigurationError("validation_window_days must cover minimum_validation_days")
-		if history_limit < training+validation:
-			raise ConfigurationError("history_limit_days is too small for training and validation")
+		if history_limit < 2:
+			raise ConfigurationError("history_limit_days must be at least 2")
 		if not 10 <= poll_interval <= 3600:
 			raise ConfigurationError("poll_interval_seconds must be between 10 and 3600")
+		sun=str(options.get('sun_entity','sun.sun')).strip()
+		if not sun.startswith('sun.') or len(sun) <= len('sun.'):
+			raise ConfigurationError('Option sun_entity must contain a sun entity id')
 		return cls(
+			sun_entity=sun,
+			snow=_snow_config(options),
 			forecast_solar_entity=_entity(options,"forecast_solar_entity"),
 			solcast_entity=_entity(options,"solcast_entity"),
 			production_entity=_entity(options,"production_entity"),
@@ -122,12 +115,7 @@ class AppConfig:
 			settlement_time=settlement_time,
 			calibration=CalibrationConfig(
 				over_penalty=over_penalty,
-				max_downward_correction_kwh=max_downward_correction,
-				max_upward_correction_kwh=max_upward_correction,
-				decay=decay,
-				minimum_training_days=training,
-				minimum_validation_days=validation,
-				validation_window_days=validation_window
+				decay=decay
 			),
 			reset_history_on_start=_bool(options,"reset_history_on_start",False),
 			history_limit_days=history_limit,
@@ -137,3 +125,14 @@ class AppConfig:
 			device_name=str(options.get("device_name","PV Forecast Calibrator")).strip() or "PV Forecast Calibrator",
 			log_level=str(options.get("log_level","INFO")).upper()
 		)
+
+
+def _snow_config(options):
+	weather=str(options.get('snow_weather_entity','weather.forecast_dom')).strip()
+	if not weather.startswith('weather.') or len(weather) <= len('weather.'):
+		raise ConfigurationError('Wskaż encję weather.* dla opadów śniegu')
+	clear_percent=_float(options,'snow_clear_production_percent',50)
+	days=_int(options,'snow_history_days',7)
+	if not 1 <= clear_percent <= 100 or not 1 <= days <= 30:
+		raise ConfigurationError('Nieprawidłowe parametry pamięci śniegu')
+	return SnowConfig(_bool(options,'snow_enabled',True),weather,_bool(options,'snow_auto_clear',True),clear_percent,days)

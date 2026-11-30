@@ -40,7 +40,7 @@ async def run():
 	)
 	LOGGER.info("Uruchomienie PV Forecast Calibrator %s",__version__)
 	LOGGER.info(
-		"Konfiguracja: Forecast.Solar=%s, Solcast=%s, produkcja=%s, strefa=%s, próbka=%s-%s, zamknięcie=%s, kara_przeszacowania=%.3f, maks_korekta_w_dół=%.3f kWh, maks_korekta_w_górę=%.3f kWh, reset_historii=%s, trening=%d, walidacja=%d, okno=%d",
+		"Konfiguracja: Forecast.Solar=%s, Solcast=%s, produkcja=%s, strefa=%s, próbka=%s-%s, zamknięcie=%s, kara_przeszacowania=%.3f, reset_historii=%s, algorytm=7 modeli z korekcją mnożnikową",
 		config.forecast_solar_entity,
 		config.solcast_entity,
 		config.production_entity,
@@ -49,13 +49,11 @@ async def run():
 		config.snapshot_deadline.isoformat(timespec="minutes"),
 		config.settlement_time.isoformat(timespec="minutes"),
 		config.calibration.over_penalty,
-		config.calibration.max_downward_correction_kwh,
-		config.calibration.max_upward_correction_kwh,
-		config.reset_history_on_start,
-		config.calibration.minimum_training_days,
-		config.calibration.minimum_validation_days,
-		config.calibration.validation_window_days
+		config.reset_history_on_start
 	)
+	LOGGER.info('Śnieg: obsługa=%s, pogoda=%s, prognoza przy śniegu=1 kWh, automatyczne kasowanie=%s po osiągnięciu %.1f%% prognozy bez świeżych opadów',config.snow.enabled,config.snow.weather_entity,config.snow.auto_clear,config.snow.clear_production_percent)
+	if any(key in options for key in ('max_downward_correction_kwh','max_upward_correction_kwh','minimum_training_days','minimum_validation_days','validation_window_days')):
+		LOGGER.info('Stare limity korekty w kWh i bramki walidacji są nieaktywne w wersji 2.0; współczynniki modeli działają w obu kierunkach')
 	token=os.environ.get("SUPERVISOR_TOKEN","")
 	if not token:
 		raise RuntimeError("SUPERVISOR_TOKEN is missing")
@@ -74,7 +72,9 @@ async def run():
 			config.mqtt_base_topic,
 			config.mqtt_discovery_prefix
 		)
-		publisher=MqttPublisher(service,config.mqtt_base_topic,config.mqtt_discovery_prefix,config.device_name)
+		commands=asyncio.Queue()
+		loop=asyncio.get_running_loop()
+		publisher=MqttPublisher(service,config.mqtt_base_topic,config.mqtt_discovery_prefix,config.device_name,lambda covered:loop.call_soon_threadsafe(commands.put_nowait,covered))
 		runtime=ForecastRuntime(config,store,ha)
 		publisher.connect()
 		try:
@@ -86,7 +86,11 @@ async def run():
 				payload=runtime.state_payload(now)
 				LOGGER.debug("Pakiet MQTT: %s",payload)
 				publisher.publish_state(payload)
-				await asyncio.sleep(config.poll_interval_seconds)
+				try:
+					covered=await asyncio.wait_for(commands.get(),timeout=config.poll_interval_seconds)
+					runtime.set_snow_cover(covered,datetime.now(config.timezone))
+				except asyncio.TimeoutError:
+					pass
 		finally:
 			LOGGER.info("Zamykanie aplikacji i połączenia MQTT")
 			publisher.close()

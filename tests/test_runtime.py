@@ -18,6 +18,8 @@ WARSAW=ZoneInfo("Europe/Warsaw")
 class FakeHomeAssistant:
 	def __init__(self):
 		self.states={
+			'sun.sun':{'state':'below_horizon','attributes':{'next_rising':'2026-10-08T07:00:00+02:00','next_setting':'2026-10-08T18:00:00+02:00'}},
+			'weather.forecast_dom':{'state':'cloudy','attributes':{}},
 			"sensor.energy_production_today":{"state":"15.987","attributes":{}},
 			"sensor.solcast_pv_forecast_prognoza_na_dzisiaj":{
 				"state":"16.1263",
@@ -28,6 +30,8 @@ class FakeHomeAssistant:
 		self.state_calls=[]
 		self.history_values={}
 		self.history_calls=[]
+		for key in ('sensor.energy_production_today','sensor.solcast_pv_forecast_prognoza_na_dzisiaj'):
+			self.states[key]['last_updated']='2026-10-08T04:00:00+02:00'
 
 	async def get_state(self,entity_id):
 		self.state_calls.append(entity_id)
@@ -56,8 +60,8 @@ class ForecastRuntimeTests(unittest.IsolatedAsyncioTestCase):
 		state=self.store.load()
 		self.assertEqual(len(state.records),1)
 		self.assertEqual(state.records[0].date,"2026-10-08")
-		self.assertEqual(state.records[0].published_forecast_kwh,16.1263)
-		self.assertEqual(state.records[0].mode,"learning")
+		self.assertAlmostEqual(state.records[0].published_forecast_kwh,13.5302775)
+		self.assertEqual(state.records[0].mode,"starting")
 		self.assertIsNotNone(state.records[0].weighted_forecast_kwh)
 		self.assertAlmostEqual(sum(state.records[0].model_weights.values()),1)
 		self.assertEqual(self.ha.state_calls.count(self.config.solcast_entity),1)
@@ -148,9 +152,8 @@ class ForecastRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 		text="\n".join(captured.output)
 		self.assertIn("Poranna próbka 2026-10-08",text)
-		self.assertIn("SPV=16.1263 kWh",text)
-		self.assertIn("Decyzja modelu: learning",text)
-		self.assertIn("walidacja=0/3",text)
+		self.assertIn("współczynniki=",text)
+		self.assertIn("wagi=",text)
 		self.assertIn("Zamknięcie dnia 2026-10-08",text)
 		self.assertIn("produkcja=12.5000 kWh",text)
 
@@ -167,7 +170,7 @@ class ForecastRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 		payload=self.runtime.state_payload(datetime(2026,10,8,4,20,tzinfo=WARSAW))
 
-		self.assertEqual(payload["forecast_today_kwh"],16.1263)
+		self.assertEqual(payload["forecast_today_kwh"],13.5303)
 		self.assertEqual(payload["correction_today_kwh"],0)
 		self.assertIsNotNone(payload["weighted_forecast_today_kwh"])
 		self.assertAlmostEqual(

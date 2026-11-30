@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from . import __version__
+from .calibration import MODEL_KEYS
 
 
 LOGGER=logging.getLogger(__name__)
@@ -46,10 +47,12 @@ SENSORS={
 	"model_status":SensorDefinition(
 		"Stan modelu prognozy PV",
 		device_class="enum",
-		options=["learning","calibrated_spv","calibrated_ensemble","fallback_spv","missing_snapshot","source_error"]
+		options=["starting","weighted","snow","missing_snapshot","source_error"]
 	),
 	"last_update":SensorDefinition("Ostatnia aktualizacja prognozy PV",device_class="timestamp")
 }
+for _key,_label in zip(MODEL_KEYS,('FPV','SPV','SPV L','SPV H','SPV/L','SPV L/H','SPV/H')):
+	SENSORS['factor_'+_key]=SensorDefinition('Współczynnik korekcji '+_label,state_class='measurement')
 
 
 def discovery_messages(prefix: str,base_topic: str,device_name: str) -> list[DiscoveryMessage]:
@@ -81,6 +84,9 @@ def discovery_messages(prefix: str,base_topic: str,device_name: str) -> list[Dis
 			payload["state_class"]=definition.state_class
 		if definition.options:
 			payload["options"]=definition.options
+		if key == 'forecast_today_kwh':
+			payload['json_attributes_topic']=f'{base_topic}/state'
+			payload['json_attributes_template']='{{ value_json.details | tojson }}'
 		messages.append(
 			DiscoveryMessage(
 				key=key,
@@ -88,11 +94,17 @@ def discovery_messages(prefix: str,base_topic: str,device_name: str) -> list[Dis
 				payload=payload
 			)
 		)
+	messages.append(DiscoveryMessage('snow_cover',f'{prefix}/switch/pv_forecast_calibrator/snow_cover/config',{
+		'name':'Śnieg zalega na panelach','unique_id':'pv_forecast_calibrator_snow_cover','default_entity_id':'switch.pv_forecast_calibrator_snow_cover',
+		'state_topic':f'{base_topic}/state','value_template':'{{ value_json.snow_cover }}','command_topic':f'{base_topic}/command/snow_cover',
+		'payload_on':'ON','payload_off':'OFF','availability_topic':f'{base_topic}/availability','device':device,'icon':'mdi:snowflake'
+	}))
 	return messages
 
 
 class MqttPublisher:
-	def __init__(self,service: dict[str,Any],base_topic: str,discovery_prefix: str,device_name: str):
+	def __init__(self,service: dict[str,Any],base_topic: str,discovery_prefix: str,device_name: str,command_callback=None):
+		self.command_callback=command_callback
 		self.service=service
 		self.base_topic=base_topic
 		self.discovery_prefix=discovery_prefix
@@ -112,6 +124,8 @@ class MqttPublisher:
 		if self.service.get("ssl"):
 			self.client.tls_set()
 		self.client.will_set(f"{self.base_topic}/availability","offline",qos=1,retain=True)
+		self.client.on_connect=lambda client,userdata,flags,reason,properties:client.subscribe(f'{self.base_topic}/command/snow_cover',qos=1)
+		self.client.on_message=lambda client,userdata,message:self.handle_message(message)
 		self.client.connect_async(
 			str(self.service.get("host","core-mosquitto")),
 			int(self.service.get("port",1883)),
@@ -124,6 +138,16 @@ class MqttPublisher:
 			self.service.get("port",1883),
 			bool(self.service.get("ssl"))
 		)
+
+	def handle_message(self,message):
+		if getattr(message,'retain',False) or message.topic != f'{self.base_topic}/command/snow_cover':
+			return
+		try:
+			value=bytes(message.payload).decode('utf-8').strip().upper()
+		except (UnicodeDecodeError,TypeError):
+			return
+		if value in ('ON','OFF') and self.command_callback:
+			self.command_callback(value == 'ON')
 
 	def publish_discovery(self):
 		self._require_client()

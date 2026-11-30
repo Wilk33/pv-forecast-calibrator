@@ -12,6 +12,20 @@ def valid_options():
 
 
 class AppConfigTests(unittest.TestCase):
+	def test_snow_defaults_use_production_recovery_and_no_rain_or_temperature_sensor(self):
+		config=AppConfig.from_options(valid_options())
+		self.assertTrue(config.snow.auto_clear)
+		self.assertEqual(config.snow.clear_production_percent,50)
+		self.assertEqual(config.snow.weather_entity,'weather.forecast_dom')
+
+	def test_invalid_snow_threshold_and_non_sun_entity_are_rejected(self):
+		for key,value in (('snow_clear_production_percent',0),('snow_clear_production_percent',101),('sun_entity','sensor.sun')):
+			with self.subTest(key=key,value=value):
+				options=valid_options()
+				options[key]=value
+				with self.assertRaises(ConfigurationError):
+					AppConfig.from_options(options)
+
 	def test_defaults_match_approved_model(self):
 		config=AppConfig.from_options(valid_options())
 
@@ -23,6 +37,12 @@ class AppConfigTests(unittest.TestCase):
 		self.assertEqual(config.calibration.max_downward_correction_kwh,1)
 		self.assertEqual(config.calibration.max_upward_correction_kwh,1)
 		self.assertFalse(config.reset_history_on_start)
+
+	def test_legacy_limits_and_gates_do_not_block_new_algorithm(self):
+		options=valid_options()
+		options.update(max_downward_correction_kwh=None,max_upward_correction_kwh=None,minimum_training_days=None,minimum_validation_days=None,validation_window_days=None,history_limit_days=2)
+		config=AppConfig.from_options(options)
+		self.assertEqual(config.history_limit_days,2)
 
 	def test_rejects_non_sensor_entity(self):
 		options=valid_options()
@@ -43,13 +63,9 @@ class AppConfigTests(unittest.TestCase):
 		for key,value in (
 			("overprediction_penalty",0.9),
 			("overprediction_penalty","nan"),
-			("max_downward_correction_kwh",-1),
-			("max_upward_correction_kwh",-1),
 			("reset_history_on_start","true"),
 			("decay",1.1),
-			("minimum_training_days",0),
-			("minimum_validation_days",0),
-			("history_limit_days",4)
+			("history_limit_days",1)
 		):
 			with self.subTest(key=key):
 				options=valid_options()

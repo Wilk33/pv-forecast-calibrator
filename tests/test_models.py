@@ -35,21 +35,26 @@ class ForecastSetTests(unittest.TestCase):
 		self.assertIsNone(forecasts.fpv)
 		self.assertEqual(forecasts.spv,20)
 
-	def test_missing_solcast_bound_rejects_sample(self):
-		with self.assertRaises(ForecastDataError):
-			ForecastSet.from_states(
-				"15",
-				{"state":"20","attributes":{"estimate":20,"estimate90":30}}
-			)
+	def test_missing_bound_removes_only_dependent_models(self):
+		f=ForecastSet.from_states('15',{'state':'20','attributes':{'estimate':20,'estimate90':30}})
+		self.assertIsNone(f.spv_l)
+		self.assertIsNone(f.spv_div_l)
+		self.assertIsNone(f.spv_l_div_h)
+		self.assertEqual(f.spv,20)
+		self.assertEqual(f.spv_div_h,25)
 
-	def test_negative_or_non_finite_solcast_value_rejects_sample(self):
-		for invalid in (-1,float("nan"),float("inf"),"unknown"):
+	def test_invalid_model_is_excluded_without_losing_valid_sources(self):
+		for invalid in (-1,float('nan'),float('inf'),'unknown'):
 			with self.subTest(invalid=invalid):
-				with self.assertRaises(ForecastDataError):
-					ForecastSet.from_states(
-						"15",
-						{"state":"20","attributes":{"estimate":invalid,"estimate10":10,"estimate90":30}}
-					)
+				f=ForecastSet.from_states('15',{'state':'20','attributes':{'estimate':invalid,'estimate10':10,'estimate90':30}})
+				self.assertIsNone(f.spv)
+				self.assertIsNone(f.spv_div_l)
+				self.assertEqual(f.fpv,15)
+				self.assertEqual(f.spv_l_div_h,20)
+
+	def test_no_valid_source_rejects_capture(self):
+		with self.assertRaises(ForecastDataError):
+			ForecastSet.from_states('unavailable',{})
 
 	def test_daily_record_round_trip_preserves_forecasts_and_actual(self):
 		forecasts=ForecastSet.from_states(

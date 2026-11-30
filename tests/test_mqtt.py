@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from pv_forecast_calibrator.calibration import MODEL_KEYS
 
 from pv_forecast_calibrator.mqtt import MqttPublisher,SENSORS,discovery_messages
 
@@ -32,14 +34,15 @@ class MqttDiscoveryTests(unittest.TestCase):
 				"mae_30d_kwh",
 				"valid_days",
 				"model_status",
-				"last_update"
+				"last_update",
+				*("factor_"+key for key in MODEL_KEYS)
 			}
 		)
 
 	def test_discovery_has_units_availability_and_stable_ids(self):
 		messages=discovery_messages("homeassistant","pv_forecast_calibrator","PV Forecast Calibrator")
 
-		self.assertEqual(len(messages),17)
+		self.assertEqual(len(messages),25)
 		by_key={message.key:message for message in messages}
 		forecast=by_key["forecast_today_kwh"].payload
 		self.assertEqual(forecast["unit_of_measurement"],"kWh")
@@ -54,7 +57,7 @@ class MqttDiscoveryTests(unittest.TestCase):
 
 		self.assertEqual(
 			status["options"],
-			["learning","calibrated_spv","calibrated_ensemble","fallback_spv","missing_snapshot","source_error"]
+			["starting","weighted","snow","missing_snapshot","source_error"]
 		)
 
 	def test_source_forecast_values_are_not_duplicated(self):
@@ -72,6 +75,15 @@ class MqttDiscoveryTests(unittest.TestCase):
 
 		self.assertTrue(all(message[3] for message in publisher.client.messages))
 		self.assertIn(("pv_forecast_calibrator/availability","online",1,True),publisher.client.messages)
+
+	def test_manual_snow_commands_ignore_retained_and_invalid_messages(self):
+		commands=[]
+		p=MqttPublisher({},'pv_forecast_calibrator','homeassistant','PV',commands.append)
+		for payload,retained in ((b'ON',True),(b'invalid',False),(b'ON',False),(b'OFF',False)):
+			p.handle_message(SimpleNamespace(topic='pv_forecast_calibrator/command/snow_cover',payload=payload,retain=retained))
+		self.assertEqual(commands,[True,False])
+		switch=next(m.payload for m in discovery_messages('homeassistant','pv_forecast_calibrator','PV') if m.key == 'snow_cover')
+		self.assertEqual(switch['command_topic'],'pv_forecast_calibrator/command/snow_cover')
 
 
 if __name__ == "__main__":

@@ -1,59 +1,53 @@
-# PV Forecast Calibrator
+# PV Forecast Calibrator 2.0
 
-**Status: wersja 1.2.0 jest gotowa do testów w Home Assistant OS. Aplikacja nie steruje falownikiem ani baterią.**
+Prognoza dziennej produkcji PV z siedmiu modeli, z osobną korekcją każdego modelu, wagami początkowymi odzyskanymi z Node-RED i trwałą pamięcią śniegu. Aplikacja publikuje wynik przez MQTT Discovery. Nie steruje falownikiem ani baterią.
 
-PV Forecast Calibrator zapisuje przed rozpoczęciem produkcji pełną prognozę dobową Forecast.Solar i Solcast, porównuje siedem modeli z lokalną produkcją PV, wylicza ich dynamiczne wagi i publikuje jedną konserwatywną prognozę przez MQTT Discovery.
+Przy pierwszym uruchomieniu wersji 2.0 poprzednie uczenie jest automatycznie usuwane. Późniejsze restarty zachowują nowe uczenie i pamięć śniegu.
 
-## Najważniejsze zachowanie
+## Liczenie prognozy
 
-- czyta bezpośrednio Forecast.Solar, Solcast i dzienną produkcję PV;
-- pobiera z Solcast `estimate`, `estimate10` i `estimate90` bez encji pośrednich;
-- liczy lokalnie SPV/L, SPV L/H i SPV/H;
-- wyznacza osobną wagę każdego z siedmiu modeli na podstawie błędu w kWh;
-- zmniejsza wpływ modeli, które często przeszacowują produkcję;
-- zapisuje niezmienną próbkę domyślnie o 04:20;
-- nie używa prognozy śróddziennej jako prognozy całego dnia;
-- premiuje niedoszacowanie przez karę 2:1 za przeszacowanie;
-- ogranicza korektę wyniku osobnymi limitami w dół i w górę;
-- uruchamia korektę tylko po wygranym teście kroczącym;
-- wybiera model ważony tylko wtedy, gdy pokonuje najlepszy dopuszczony wariant SPV według MAE i kosztu asymetrycznego;
-- wraca do sprawdzonego wariantu SPV, jeśli model ważony nie przechodzi bramki jakości;
-- udostępnia jednorazowy przełącznik wyczyszczenia historii przy uruchomieniu;
-- publikuje wynik ważony, wynik końcowy, korektę, siedem wag i metryki, bez powielania encji źródłowych.
+1. Przed wschodem słońca zapisywane są Forecast.Solar oraz Solcast estimate, estimate10 i estimate90. Z nich powstają trzy dodatkowe średnie.
+2. Każdy model jest mnożony przez własny współczynnik korekcji. Początkowo wszystkie współczynniki wynoszą 1.
+3. Wyniki są łączone w średnią ważoną. Wagi początkowe to 15%, 15%, 25%, 2%, 25%, 10%, 8%.
+4. Po zakończeniu dnia potwierdzona produkcja aktualizuje współczynniki i wagi. Przeszacowanie jest domyślnie karane dwa razy mocniej niż niedoszacowanie.
+5. Gdy pamięć wskazuje zalegający śnieg, publikowany wynik wynosi dokładnie 1 kWh. Zwykła prognoza pozostaje zapisana wewnętrznie do obliczania warunku kasowania.
 
-## Instalacja
+Usunięto powrót do surowego SPV i ograniczenie korekty do 1 kWh. Korekcja mnożnikowa działa w dół i w górę. Nie jest to identyczna kopia całego przepływu Node-RED: zachowuje jego początkowe wagi, współczynniki i wygładzanie, a ocenę wag uzupełnia o asymetryczny błąd w kWh.
 
-1. W Home Assistant przejdź do Ustawienia - Aplikacje - Sklep z aplikacjami.
-2. Dodaj repozytorium `https://github.com/Wilk33/pv-forecast-calibrator`.
-3. Zainstaluj PV Forecast Calibrator.
-4. W ustawieniach wybierz encję Forecast.Solar, encję Solcast oraz dzienną produkcję PV.
-5. Uruchom aplikację i sprawdź dziennik.
+## Śnieg
 
-Wymagana jest działająca integracja MQTT. Szczegóły ustawień i stanów modelu znajdują się w [dokumentacji aplikacji](pv-forecast-calibrator/DOCS.md).
+Stany weather.* snowy oraz snowy-rainy zapamiętują opady. Zmiana pogody na cloudy i restart nie kasują tego stanu. Deszczomierz nie jest wykorzystywany.
 
-## Walidacja modelu
+Przełącznik MQTT „Śnieg zalega na panelach” pozwala ręcznie zapisać lub skasować pamięć. Automatyczne kasowanie wymaga jednocześnie:
 
-Regresja na dostarczonych 20 dniach danych wykorzystuje pierwsze 5 dni jako historię, a kolejne 15 dni jako test bez dostępu do przyszłości. Dla tego zakresu:
+- produkcji co najmniej 50% zwykłej porannej prognozy, przed ograniczeniem za śnieg;
+- braku zarejestrowanych nowych opadów śniegu tego dnia;
+- dostępnej bieżącej pogody bez opadów śniegu.
 
-- surowy SPV osiągnął MAE 2,228 kWh;
-- obecna zewnętrzna prognoza ważona osiągnęła MAE 6,703 kWh;
-- konserwatywny SPV z ograniczeniem korekty do 1 kWh w obu kierunkach osiągnął MAE 2,153 kWh i niższy koszt asymetryczny;
-- kandydat ważony z wersji 1.2.0 został na tym krótkim zakresie odrzucony przez bramkę jakości, więc aplikacja zachowała lepszy wynik skorygowanego SPV zamiast wymuszać gorszą średnią.
+Próg procentowy można zmienić. Dni z zalegającym śniegiem nie uczą współczynników dla dni bez śniegu. Stałe 1 kWh jest wartością zastępczą zadaną przez użytkownika. Nie jest pomiarem pokrycia paneli ani fizycznym modelem topnienia.
 
-Ten krótki zakres nie jest dowodem skuteczności w całym roku. Dlatego aplikacja utrzymuje SPV jako obowiązkowy punkt odniesienia i automatycznie wyłącza lokalną korektę, gdy test kroczący nie potwierdza poprawy.
+## Instalacja i aktualizacja
 
-## Rozwój
+Dodaj repozytorium https://github.com/Wilk33/pv-forecast-calibrator do sklepu aplikacji Home Assistant. Wymagane są MQTT, encje prognozy, dzienna produkcja PV i sun.sun. Dla śniegu ustaw weather.forecast_dom lub inną encję weather.*.
 
-```text
+Jeśli aktualizacja nastąpi po porannym oknie, pierwsza prognoza nowego algorytmu pojawi się następnego ranka. Aplikacja nie zastępuje brakującej porannej prognozy danymi z południa.
+
+Pełne ustawienia, znaczenie encji i ograniczenia opisuje [dokumentacja dodatku](pv-forecast-calibrator/DOCS.md). Oryginalny odzyskany fragment pozostaje w [reference/node-red](reference/node-red/update-errors-and-weights.js).
+
+## Sprawdzenie kodu
+
 python -m unittest discover -s tests -v
+
 python tools/sync_runtime.py
+
 python -m compileall -q pv_forecast_calibrator pv-forecast-calibrator/rootfs/usr/src/app/pv_forecast_calibrator
-```
+
+Test wykonywalnego kodu Node-RED wymaga Node.js. Testy sprawdzają logikę i symulowane odpowiedzi HA. Nie zastępują sprawdzenia rzeczywistej prognozy na kolejnych dniach ani instalacji na HAOS.
+
+Próba chronologiczna na zapisanym zbiorze tests/fixtures/local_history.json, po pierwszych 5 dniach historii, obejmuje 15 dni. Daje MAE 5,203 kWh dla algorytmu ważonego i 2,228 kWh dla surowego SPV; koszt asymetryczny wynosi odpowiednio 7,029 i 3,493. Ten krótki zbiór nie potwierdza przewagi dokładności nowej wersji nad SPV. Nie był użyty do dobierania parametrów w tej aktualizacji. Obliczenie można odtworzyć poleceniem python tools/backtest.py. Nie obejmuje ono obsługi śniegu, bo zbiór nie ma oznaczeń opadów ani pokrycia paneli.
 
 ## Źródła
 
-- [Home Assistant - konfiguracja aplikacji](https://developers.home-assistant.io/docs/apps/configuration/)
-- [Home Assistant - komunikacja aplikacji z Core, Supervisorem i usługami](https://developers.home-assistant.io/docs/apps/communication/)
-- [Home Assistant Supervisor API - endpointy aplikacji](https://developers.home-assistant.io/docs/api/supervisor/endpoints/)
-- [Home Assistant REST API](https://developers.home-assistant.io/docs/api/rest/)
-- [Home Assistant MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/)
+- [Home Assistant Weather - stany pogody](https://www.home-assistant.io/integrations/weather/)
+- [Home Assistant Sun](https://www.home-assistant.io/integrations/sun/)
+- [pvlib - wymagania fizycznego modelu zalegania śniegu](https://pvlib-python.readthedocs.io/en/stable/reference/generated/pvlib.snow.coverage_nrel.html)

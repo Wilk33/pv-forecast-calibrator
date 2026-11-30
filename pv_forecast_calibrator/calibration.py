@@ -1,20 +1,23 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-import math
+from dataclasses import dataclass,field
+from datetime import date,timedelta
 
 from .models import DailyRecord,ForecastSet
 
 
-MODEL_KEYS=("fpv","spv","spv_l","spv_h","spv_div_l","spv_l_div_h","spv_div_h")
+MODEL_KEYS=('fpv','spv','spv_l','spv_h','spv_div_l','spv_l_div_h','spv_div_h')
+START_WEIGHTS=dict(zip(MODEL_KEYS,(15,15,25,2,25,10,8)))
+BASE_TRUST=dict(zip(MODEL_KEYS,(.8,1,1.5,.2,1.5,.8,.5)))
 
 
 @dataclass(frozen=True)
 class CalibrationConfig:
 	over_penalty: float=2.0
+	# Retained for reading older configuration; per-model factors replace these limits.
 	max_downward_correction_kwh: float=1.0
 	max_upward_correction_kwh: float=1.0
-	decay: float=0.93
+	decay: float=.93
 	minimum_training_days: int=5
 	minimum_validation_days: int=3
 	validation_window_days: int=30
@@ -51,258 +54,113 @@ class CalibrationDecision:
 	required_validation_samples: int
 	candidate_correction_kwh: float
 	reason: str
+	model_factors: dict[str,float]=field(default_factory=dict)
 
 
 def asymmetric_loss(actual: float,prediction: float,over_penalty: float) -> float:
 	error=prediction-actual
-	return abs(error)*(over_penalty if error > 0 else 1.0)
+	return abs(error)*(over_penalty if error > 0 else 1)
 
 
-def _weighted_quantile(values: list[float],quantile: float,weights: list[float]) -> float:
-	pairs=sorted(zip(values,weights),key=lambda item:item[0])
-	threshold=quantile*sum(weights)
-	cumulative=0.0
-	for value,weight in pairs:
-		cumulative+=weight
-		if cumulative >= threshold:
-			return value
-	return pairs[-1][0]
+def _completed(history):
+	return sorted((r for r in history if r.actual_kwh is not None and r.actual_verified and not r.snow_affected),key=lambda r:r.date)
 
 
-def _completed(history: list[DailyRecord]) -> list[DailyRecord]:
-	return sorted(
-		(item for item in history if item.actual_kwh is not None and item.actual_verified),
-		key=lambda item:item.date
-	)
-
-
-def _model_value(item: DailyRecord,key: str) -> float | None:
-	return getattr(item.forecasts,key)
-
-
-def calculate_model_weights(history: list[DailyRecord],config: CalibrationConfig) -> dict[str,float]:
-	completed=_completed(history)
-	if not completed:
-		return {key:1.0/len(MODEL_KEYS) for key in MODEL_KEYS}
-	scores={}
-	for key in MODEL_KEYS:
-		losses=[]
-		weights=[]
-		for age,item in enumerate(reversed(completed)):
-			forecast=_model_value(item,key)
-			if forecast is None:
-				continue
-			losses.append(asymmetric_loss(item.actual_kwh,forecast,config.over_penalty))
-			weights.append(config.decay**age)
-		if len(losses) < min(config.minimum_training_days,len(completed)):
-			continue
-		scores[key]=sum(loss*weight for loss,weight in zip(losses,weights))/sum(weights)
-	if not scores:
-		return {key:1.0/len(MODEL_KEYS) for key in MODEL_KEYS}
-	best=min(scores.values())
-	temperature=max(0.25,best*0.25)
-	raw={key:math.exp(-(score-best)/temperature) for key,score in scores.items()}
-	total=sum(raw.values())
-	return {key:raw.get(key,0.0)/total for key in MODEL_KEYS}
-
-
-def weighted_forecast(forecasts,weights: dict[str,float]) -> float:
-	available=[]
-	for key in MODEL_KEYS:
-		value=getattr(forecasts,key)
-		weight=weights.get(key,0.0)
-		if value is not None and weight > 0:
-			available.append((value,weight))
-	if not available:
-		return forecasts.spv
-	total=sum(weight for _,weight in available)
-	return sum(value*weight for value,weight in available)/total
-
-
-def _candidate_correction_from_residuals(residuals: list[float],config: CalibrationConfig) -> float:
-	if not residuals:
-		return 0.0
-	ages=list(range(len(residuals)-1,-1,-1))
-	weights=[config.decay**age for age in ages]
-	quantile=1.0/(1.0+config.over_penalty)
-	value=_weighted_quantile(residuals,quantile,weights)
-	return max(-config.max_downward_correction_kwh,min(config.max_upward_correction_kwh,value))
-
-
-def _candidate_correction(history: list[DailyRecord],config: CalibrationConfig) -> float:
-	completed=_completed(history)
-	residuals=[item.actual_kwh-item.forecasts.spv for item in completed]
-	return _candidate_correction_from_residuals(residuals,config)
-
-
-def walk_forward(history: list[DailyRecord],config: CalibrationConfig) -> list[WalkForwardSample]:
-	completed=_completed(history)
-	result=[]
-	for index in range(config.minimum_training_days,len(completed)):
-		item=completed[index]
-		correction=_candidate_correction(completed[:index],config)
-		result.append(
-			WalkForwardSample(
-				date=item.date,
-				actual_kwh=item.actual_kwh,
-				raw_forecast_kwh=item.forecasts.spv,
-				weighted_forecast_kwh=item.forecasts.spv,
-				corrected_forecast_kwh=item.forecasts.spv+correction,
-				correction_kwh=correction
-			)
-		)
-	return result
-
-
-def ensemble_walk_forward(history: list[DailyRecord],config: CalibrationConfig) -> list[WalkForwardSample]:
-	completed=_completed(history)
-	result=[]
-	for index in range(config.minimum_training_days,len(completed)):
-		item=completed[index]
-		previous=completed[:index]
-		weights=calculate_model_weights(previous,config)
-		base=weighted_forecast(item.forecasts,weights)
-		residuals=[sample.actual_kwh-sample.weighted_forecast_kwh for sample in result]
-		correction=_candidate_correction_from_residuals(residuals,config)
-		result.append(
-			WalkForwardSample(
-				date=item.date,
-				actual_kwh=item.actual_kwh,
-				raw_forecast_kwh=item.forecasts.spv,
-				weighted_forecast_kwh=base,
-				corrected_forecast_kwh=base+correction,
-				correction_kwh=correction
-			)
-		)
-	return result
-
-
-def _metrics(samples: list[WalkForwardSample],corrected: bool,over_penalty: float) -> MetricSummary:
+def _average(samples,day,decay):
 	if not samples:
-		return MetricSummary(0,math.nan,math.nan)
-	errors=[]
-	losses=[]
-	for item in samples:
-		prediction=item.corrected_forecast_kwh if corrected else item.raw_forecast_kwh
-		errors.append(abs(prediction-item.actual_kwh))
-		losses.append(asymmetric_loss(item.actual_kwh,prediction,over_penalty))
-	return MetricSummary(len(samples),sum(errors)/len(errors),sum(losses)/len(losses))
-
-
-def passes_gate(raw: MetricSummary,corrected: MetricSummary) -> bool:
-	return corrected.asymmetric_loss < raw.asymmetric_loss and corrected.mae <= raw.mae
-
-
-def _decide_spv(
-	history: list[DailyRecord],
-	forecasts: ForecastSet,
-	config: CalibrationConfig,
-	weighted_base: float,
-	model_weights: dict[str,float],
-	reason_prefix: str=""
-) -> CalibrationDecision:
-	completed=_completed(history)
-	validation=walk_forward(completed,config)
-	candidate=_candidate_correction(completed,config)
-	if len(validation) < config.minimum_validation_days:
-		missing=config.minimum_validation_days-len(validation)
-		return CalibrationDecision(
-			forecast_kwh=forecasts.spv,
-			correction_kwh=0.0,
-			weighted_forecast_kwh=weighted_base,
-			model_weights=model_weights,
-			mode="learning",
-			raw_metrics=None,
-			corrected_metrics=None,
-			completed_days=len(completed),
-			validation_samples=len(validation),
-			required_validation_samples=config.minimum_validation_days,
-			candidate_correction_kwh=candidate,
-			reason=f"za mało próbek walidacyjnych - brakuje {missing}"
-		)
-	validation=validation[-config.validation_window_days:]
-	raw_metrics=_metrics(validation,False,config.over_penalty)
-	corrected_metrics=_metrics(validation,True,config.over_penalty)
-	metric_reason=(
-		f"SPV: MAE {raw_metrics.mae:.4f} -> {corrected_metrics.mae:.4f} kWh, "
-		f"koszt {raw_metrics.asymmetric_loss:.4f} -> {corrected_metrics.asymmetric_loss:.4f}; "
-	)
-	if not passes_gate(raw_metrics,corrected_metrics):
-		return CalibrationDecision(
-			forecast_kwh=forecasts.spv,
-			correction_kwh=0.0,
-			weighted_forecast_kwh=weighted_base,
-			model_weights=model_weights,
-			mode="fallback_spv",
-			raw_metrics=raw_metrics,
-			corrected_metrics=corrected_metrics,
-			completed_days=len(completed),
-			validation_samples=len(validation),
-			required_validation_samples=config.minimum_validation_days,
-			candidate_correction_kwh=candidate,
-			reason=reason_prefix+metric_reason+"korekta SPV nie poprawiła jednocześnie kosztu asymetrycznego i MAE"
-		)
-	return CalibrationDecision(
-		forecast_kwh=forecasts.spv+candidate,
-		correction_kwh=candidate,
-		weighted_forecast_kwh=weighted_base,
-		model_weights=model_weights,
-		mode="calibrated_spv",
-		raw_metrics=raw_metrics,
-		corrected_metrics=corrected_metrics,
-		completed_days=len(completed),
-		validation_samples=len(validation),
-		required_validation_samples=config.minimum_validation_days,
-		candidate_correction_kwh=candidate,
-		reason=reason_prefix+metric_reason+"korekta SPV przeszła bramkę jakości"
-	)
-
-
-def decide_forecast(history: list[DailyRecord],forecasts: ForecastSet,config: CalibrationConfig) -> CalibrationDecision:
-	completed=_completed(history)
-	model_weights=calculate_model_weights(completed,config)
-	weighted_base=weighted_forecast(forecasts,model_weights)
-	spv_validation=walk_forward(completed,config)[-config.validation_window_days:]
-	ensemble_validation=ensemble_walk_forward(completed,config)[-config.validation_window_days:]
-	if len(ensemble_validation) < config.minimum_validation_days:
-		return _decide_spv(completed,forecasts,config,weighted_base,model_weights)
-	raw_metrics=_metrics(spv_validation,False,config.over_penalty)
-	spv_corrected_metrics=_metrics(spv_validation,True,config.over_penalty)
-	baseline_metrics=spv_corrected_metrics if passes_gate(raw_metrics,spv_corrected_metrics) else raw_metrics
-	ensemble_metrics=_metrics(ensemble_validation,True,config.over_penalty)
-	if not passes_gate(baseline_metrics,ensemble_metrics):
-		reason_prefix=(
-			f"model ważony odrzucony: MAE {ensemble_metrics.mae:.4f} vs {baseline_metrics.mae:.4f} kWh, "
-			f"koszt {ensemble_metrics.asymmetric_loss:.4f} vs {baseline_metrics.asymmetric_loss:.4f}; "
-		)
-		return _decide_spv(
-			completed,
-			forecasts,
-			config,
-			weighted_base,
-			model_weights,
-			reason_prefix
-		)
-	residuals=[sample.actual_kwh-sample.weighted_forecast_kwh for sample in ensemble_validation]
-	candidate=_candidate_correction_from_residuals(residuals,config)
-	return CalibrationDecision(
-		forecast_kwh=weighted_base+candidate,
-		correction_kwh=candidate,
-		weighted_forecast_kwh=weighted_base,
-		model_weights=model_weights,
-		mode="calibrated_ensemble",
-		raw_metrics=baseline_metrics,
-		corrected_metrics=ensemble_metrics,
-		completed_days=len(completed),
-		validation_samples=len(ensemble_validation),
-		required_validation_samples=config.minimum_validation_days,
-		candidate_correction_kwh=candidate,
-		reason="model ważony i jego korekta przeszły bramkę jakości względem najlepszego wariantu SPV"
-	)
-
-
-def completed_mae(history: list[DailyRecord],days: int) -> float | None:
-	completed=_completed(history)[-days:]
-	if not completed:
 		return None
-	return sum(abs(item.published_forecast_kwh-item.actual_kwh) for item in completed)/len(completed)
+	weights=[weight*decay**max(0,(day-date.fromisoformat(stamp)).days) for stamp,value,weight in samples]
+	total=sum(weights)
+	return None if total <= 0 else sum(sample[1]*weight for sample,weight in zip(samples,weights))/total
+
+
+def _normalise(weights,forecasts=None):
+	weights={key:weight if forecasts is None or getattr(forecasts,key) is not None else 0 for key,weight in weights.items()}
+	total=sum(weights.values())
+	if total <= 0:
+		raise ValueError('Brak dostępnych modeli prognozy')
+	return {key:value/total for key,value in weights.items()}
+
+
+def _learn(history,config):
+	factors={key:1.0 for key in MODEL_KEYS}
+	weights=_normalise(START_WEIGHTS)
+	ratios={key:[] for key in MODEL_KEYS}
+	weight_history={key:[] for key in MODEL_KEYS}
+	loss_history={key:[] for key in MODEL_KEYS}
+	for item in _completed(history):
+		day=date.fromisoformat(item.date)
+		scores={}
+		counts={key:len(ratios[key]) for key in MODEL_KEYS}
+		for key in MODEL_KEYS:
+			raw=getattr(item.forecasts,key)
+			if raw is None or raw <= 0:
+				continue
+			# Score the previous factor, before learning today's production.
+			loss_history[key].append((item.date,asymmetric_loss(item.actual_kwh,raw*factors[key],config.over_penalty),1))
+			ratio=item.actual_kwh/raw
+			hist=ratios[key]
+			factor=_average(hist+[(item.date,ratio,1.5)],day,config.decay)
+			factor=max(.2,min(3,factor))
+			deviation=_average([(stamp,abs(value-factor),w) for stamp,value,w in hist]+[(item.date,abs(ratio-factor),1.5)],day,config.decay)
+			factor_penalty=1/(1+max(0,abs(factor-1)-.25)*.35)
+			# Original reliability score, additionally penalising corrected errors in kWh.
+			loss=_average(loss_history[key],day,config.decay)
+			scores[key]=BASE_TRUST[key]/(deviation+.08)*factor_penalty/(1+loss)
+			factors[key]=round(factor,3)
+			if .2 <= ratio <= 3:
+				hist.append((item.date,ratio,1))
+		if not scores:
+			continue
+		total=sum(scores.values())
+		mixed={}
+		for key in MODEL_KEYS:
+			if key not in scores:
+				mixed[key]=weights[key]*100
+				continue
+			trust=min(1,counts[key]/7)
+			value=START_WEIGHTS[key]*(1-trust)+scores[key]/total*100*trust
+			old=_average(weight_history[key],day,config.decay)
+			if old is not None:
+				value=old*.35+value*.65
+			mixed[key]=value
+		weights=_normalise(mixed)
+		for key in MODEL_KEYS:
+			weight_history[key].append((item.date,weights[key]*100,1))
+	return factors,weights
+
+
+def calculate_model_weights(history,config):
+	return _learn(history,config)[1]
+
+
+def weighted_forecast(forecasts,weights,factors=None):
+	factors=factors or {key:1 for key in MODEL_KEYS}
+	w=_normalise(weights,forecasts)
+	return max(0,sum((getattr(forecasts,key) or 0)*factors[key]*w[key] for key in MODEL_KEYS))
+
+
+def decide_forecast(history,forecasts,config):
+	completed=_completed(history)
+	factors,weights=_learn(completed,config)
+	weights=_normalise(weights,forecasts)
+	raw=weighted_forecast(forecasts,weights)
+	result=weighted_forecast(forecasts,weights,factors)
+	return CalibrationDecision(result,result-raw,raw,weights,'weighted' if completed else 'starting',None,None,len(completed),0,0,result-raw,'Korekcja każdego modelu, następnie średnia ważona; bez powrotu do surowego SPV',factors)
+
+
+def walk_forward(history,config):
+	completed=_completed(history)
+	result=[]
+	for index,item in enumerate(completed):
+		d=decide_forecast(completed[:index],item.forecasts,config)
+		result.append(WalkForwardSample(item.date,item.actual_kwh,item.forecasts.spv if item.forecasts.spv is not None else d.weighted_forecast_kwh,d.weighted_forecast_kwh,d.forecast_kwh,d.correction_kwh))
+	return result
+
+
+def completed_mae(history,days):
+	completed=sorted((r for r in history if r.actual_kwh is not None and r.actual_verified),key=lambda r:r.date)
+	if completed:
+		cutoff=(date.fromisoformat(completed[-1].date)-timedelta(days=days-1)).isoformat()
+		completed=[r for r in completed if r.date >= cutoff]
+	return None if not completed else sum(abs(r.published_forecast_kwh-r.actual_kwh) for r in completed)/len(completed)

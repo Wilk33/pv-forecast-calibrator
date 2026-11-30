@@ -9,6 +9,7 @@ from typing import Any
 import logging
 
 from .models import DailyRecord
+from .snow import SnowMemory
 
 
 LOGGER=logging.getLogger(__name__)
@@ -23,6 +24,8 @@ class AppState:
 	records: list[DailyRecord]=field(default_factory=list)
 	production_date: str | None=None
 	production_max_kwh: float | None=None
+	learning_revision: int=2
+	snow: SnowMemory=field(default_factory=SnowMemory)
 
 	def add_record(self,record: DailyRecord,history_limit_days: int) -> bool:
 		if any(item.date == record.date for item in self.records):
@@ -44,7 +47,9 @@ class AppState:
 
 	def to_dict(self) -> dict[str,Any]:
 		return {
-			"version":3,
+			"version":4,
+			"learning_revision":self.learning_revision,
+			"snow":self.snow.to_dict(),
 			"records":[item.to_dict() for item in self.records],
 			"production_date":self.production_date,
 			"production_max_kwh":self.production_max_kwh
@@ -53,6 +58,8 @@ class AppState:
 	@classmethod
 	def from_dict(cls,value: dict[str,Any]) -> "AppState":
 		return cls(
+			learning_revision=int(value.get('learning_revision',1)),
+			snow=SnowMemory.from_dict(value.get('snow',{})),
 			records=[DailyRecord.from_dict(item) for item in value.get("records",[])],
 			production_date=value.get("production_date"),
 			production_max_kwh=value.get("production_max_kwh")

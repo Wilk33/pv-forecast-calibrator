@@ -39,6 +39,9 @@ class HomeAssistantClient:
 			return await response.json()
 
 	async def history_max(self,entity_id: str,start: datetime,end: datetime) -> float | None:
+		return history_maximum(await self.history_states(entity_id,start,end))
+
+	async def history_states(self,entity_id: str,start: datetime,end: datetime):
 		url=f"{self.base_url}/history/period/{quote(start.isoformat(),safe='')}"
 		params={
 			"end_time":end.isoformat(),
@@ -49,4 +52,23 @@ class HomeAssistantClient:
 		}
 		async with self.session.get(url,headers=self.headers,params=params) as response:
 			response.raise_for_status()
-			return history_maximum(await response.json())
+			return await response.json()
+
+	async def history_complete_production(self,entity_id,start,end):
+		payload=await self.history_states(entity_id,start,end)
+		items=[]
+		for series in payload:
+			for item in series:
+				stamp=item.get('last_updated') or item.get('last_changed')
+				if not stamp:
+					continue
+				when=datetime.fromisoformat(stamp.replace('Z','+00:00'))
+				# Do not import an inherited reading from yesterday or tomorrow's reset.
+				if when.astimezone(start.tzinfo).date() == start.date() and when < end:
+					items.append((when,item))
+		if not items:
+			return None
+		items.sort(key=lambda pair:pair[0])
+		if parse_numeric_state(items[-1][1]) is None:
+			return None
+		return history_maximum([[item for _,item in items]])

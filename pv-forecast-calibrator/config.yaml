@@ -1,6 +1,6 @@
 name: PV Forecast Calibrator
 description: Lokalnie kalibrowana prognoza dziennej produkcji PV
-version: "1.2.0"
+version: "2.0.0"
 slug: pv-forecast-calibrator
 url: "https://github.com/Wilk33/pv-forecast-calibrator"
 stage: experimental
@@ -21,13 +21,14 @@ options:
   snapshot_deadline: "04:45"
   settlement_time: "23:00"
   overprediction_penalty: 2.0
-  max_downward_correction_kwh: 1.0
-  max_upward_correction_kwh: 1.0
   reset_history_on_start: false
   decay: 0.93
-  minimum_training_days: 5
-  minimum_validation_days: 3
-  validation_window_days: 30
+  sun_entity: sun.sun
+  snow_enabled: true
+  snow_weather_entity: weather.forecast_dom
+  snow_auto_clear: true
+  snow_clear_production_percent: 50
+  snow_history_days: 7
   history_limit_days: 370
   poll_interval_seconds: 60
   mqtt_base_topic: pv_forecast_calibrator
@@ -43,13 +44,19 @@ schema:
   snapshot_deadline: str
   settlement_time: str
   overprediction_penalty: float(1,10)
-  max_downward_correction_kwh: float(0,20)
-  max_upward_correction_kwh: float(0,20)
+  max_downward_correction_kwh: float(0,20)?
+  max_upward_correction_kwh: float(0,20)?
   reset_history_on_start: bool
   decay: float(0.01,1)
-  minimum_training_days: int(1,365)
-  minimum_validation_days: int(1,365)
-  validation_window_days: int(1,365)
+  minimum_training_days: int(1,365)?
+  minimum_validation_days: int(1,365)?
+  validation_window_days: int(1,365)?
+  sun_entity: str
+  snow_enabled: bool
+  snow_weather_entity: str
+  snow_auto_clear: bool
+  snow_clear_production_percent: float(1,100)
+  snow_history_days: int(1,30)
   history_limit_days: int(2,730)
   poll_interval_seconds: int(10,3600)
   mqtt_base_topic: str

@@ -1,3 +1,16 @@
+## 2.0.0
+
+- Restore the recovered Node-RED starting weights, per-model multiplicative correction and weight smoothing.
+- Always publish the corrected weighted combination. Remove raw-SPV fallback and fixed kWh correction caps.
+- Score causal corrected errors in kWh with a stronger penalty for overprediction.
+- Discard legacy learning once on upgrade; preserve subsequent learning across restarts.
+- Require pre-sunrise capture, same-day forecast metadata and a valid evening production read before settlement.
+- Retry incomplete production history and tolerate partial forecast sources.
+- Add persistent snow memory from weather states and history, a manual MQTT switch and a mandatory 1 kWh published forecast while snow memory is active. Retain the normal forecast internally for automatic clearing.
+- Automatically clear snow memory after at least 50% of the normal morning forecast is produced, with no fresh snowfall that local day and valid current weather.
+- Keep snow-affected days out of normal model learning and preserve issued morning forecasts for error measurement.
+- Expose all seven correction factors and retain existing forecast sensor identities.
+
 # Historia zmian
 
 ## 1.2.0

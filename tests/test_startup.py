@@ -4,6 +4,7 @@ import unittest
 
 from pv_forecast_calibrator.startup import reset_history_if_requested
 from pv_forecast_calibrator.storage import AppState, JsonStateStore
+from pv_forecast_calibrator.snow import SnowMemory
 
 
 class FakeSupervisor:
@@ -15,6 +16,14 @@ class FakeSupervisor:
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
+	async def test_reset_learning_preserves_snow_cover(self):
+		with tempfile.TemporaryDirectory() as directory:
+			store=JsonStateStore(Path(directory)/'state.json')
+			store.save(AppState(production_max_kwh=25,snow=SnowMemory(covered=True)))
+			await reset_history_if_requested({'reset_history_on_start':True},store,FakeSupervisor())
+			self.assertTrue(store.load().snow.covered)
+			self.assertIsNone(store.load().production_max_kwh)
+
 	async def test_requested_reset_clears_state_and_turns_option_off(self):
 		with tempfile.TemporaryDirectory() as directory:
 			store=JsonStateStore(Path(directory)/"state.json")
